@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Groceries</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛒</text></svg>">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #fdf8ef; font-family: Arial, Helvetica, sans-serif; color: #222; }
+  body { display: flex; flex-direction: column; align-items: center; padding: 3vh 4vw; gap: 3vh; }
+  #btn {
+    width: 100%; flex: 0 0 auto; min-height: 52vh; border: none; border-radius: 40px;
+    background: #2e7d32; color: #fff; font-size: 9vw; font-weight: bold;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2vh;
+    box-shadow: 0 10px 0 #1b5e20; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  #btn:active { transform: translateY(6px); box-shadow: 0 4px 0 #1b5e20; }
+  #btn .icon { font-size: 18vw; line-height: 1; }
+  #btn.listening { background: #1565c0; box-shadow: 0 10px 0 #0d47a1; animation: pulse 1.2s infinite; }
+  #btn.busy { background: #6d6d6d; box-shadow: 0 10px 0 #444; }
+  @keyframes pulse { 50% { filter: brightness(1.25); } }
+  #msg { font-size: 6vw; text-align: center; min-height: 8vw; font-weight: bold; }
+  #msg.ok { color: #2e7d32; }
+  #msg.bad { color: #b71c1c; }
+  #listBox { width: 100%; font-size: 4.2vw; color: #444; }
+  #listBox h2 { font-size: 4.5vw; margin: 0 0 1vh 0; color: #555; }
+  #list { margin: 0; padding-left: 6vw; columns: 2; }
+</style>
+</head>
+<body>
+  <button id="btn"><span class="icon">🎤</span><span id="btnText">Groceries</span></button>
+  <div id="msg">Tap the button and say what we need</div>
+  <div id="listBox"><h2>On the list:</h2><ul id="list"></ul></div>
+
+<script>
+  const btn = document.getElementById('btn');
+  const btnText = document.getElementById('btnText');
+  const msg = document.getElementById('msg');
+  const listEl = document.getElementById('list');
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let listening = false;
+
+  function say(text) {
+    try {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 0.9; u.lang = 'en-US';
+      speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  function show(text, cls) { msg.textContent = text; msg.className = cls || ''; }
+
+  function setState(state) {
+    btn.className = state || '';
+    btnText.textContent = state === 'listening' ? 'Listening…' : state === 'busy' ? 'Adding…' : 'Groceries';
+  }
+
+  function render(items) {
+    listEl.innerHTML = '';
+    (items || []).slice(0, 16).forEach(t => {
+      const li = document.createElement('li'); li.textContent = t; listEl.appendChild(li);
+    });
+  }
+
+  // Strip the extra words people say around the item itself.
+  function clean(t) {
+    t = t.trim().replace(/[.!?]+$/, '');
+    t = t.replace(/^(hey google|okay google|ok google)[, ]*/i, '');
+    t = t.replace(/^(please )?(can you |could you )?(add|put|get|buy|we need|i need|we're out of|we are out of|i'm out of|out of|need)( some| more| a| an)? /i, '');
+    t = t.replace(/ (to|on|onto) (the |my |our )?(grocery|groceries|shopping) ?(list)?$/i, '');
+    t = t.replace(/ please$/i, '');
+    return t.trim();
+  }
+
+  // Address of the Google script and its key, saved on this tablet the first time.
+  (function loadConfig() {
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get('api') && h.get('key')) {
+      try { localStorage.setItem('groc_api', h.get('api')); localStorage.setItem('groc_key', h.get('key')); } catch (e) {}
+      history.replaceState(null, '', location.pathname);
+    }
+  })();
+  function cfg() {
+    try { return { api: localStorage.getItem('groc_api'), key: localStorage.getItem('groc_key') }; } catch (e) { return {}; }
+  }
+  async function call(params) {
+    const c = cfg();
+    if (!c.api || !c.key) throw new Error('not set up');
+    const q = new URLSearchParams(Object.assign({ key: c.key }, params));
+    const r = await fetch(c.api + '?' + q.toString());
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'failed');
+    return j.items;
+  }
+  function refresh() {
+    if (!cfg().api) { show('Not set up yet: open the setup link once on this tablet.', 'bad'); return; }
+    call({ action: 'list' }).then(render).catch(() => {});
+  }
+
+  function listen() {
+    if (listening) return;
+    if (!Rec) { show('This browser can\'t listen. Open this page in Chrome.', 'bad'); return; }
+    speechSynthesis.cancel();
+    const rec = new Rec();
+    rec.lang = 'en-US'; rec.interimResults = false; rec.maxAlternatives = 1; rec.continuous = false;
+    let heard = false;
+    listening = true; setState('listening'); show('Say what we need…');
+
+    rec.onresult = e => {
+      heard = true;
+      const item = clean(e.results[0][0].transcript);
+      if (!item) { failHeard(); return; }
+      setState('busy'); show(item + '…');
+      call({ action: 'add', item: item })
+        .then(items => {
+          setState(''); show('✓ ' + item + ' is on the list', 'ok');
+          say('Got it. ' + item + ' is on the list.');
+          render(items);
+        })
+        .catch(() => {
+          setState(''); show('Sorry, that didn\'t save. Try again.', 'bad');
+          say('Sorry, that didn\'t save. Please try again.');
+        });
+    };
+    rec.onerror = e => {
+      listening = false; setState('');
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        show('The microphone is blocked on this page.', 'bad');
+      } else { failHeard(); }
+    };
+    rec.onend = () => {
+      listening = false;
+      if (!heard && btn.className === 'listening') failHeard();
+    };
+    try { rec.start(); } catch (e) { listening = false; setState(''); failHeard(); }
+  }
+
+  function failHeard() {
+    setState(''); show('I didn\'t catch that. Tap and try again.', 'bad');
+    say('Sorry, I didn\'t catch that. Tap the button and try again.');
+  }
+
+  btn.addEventListener('click', listen);
+
+  // Try to keep the screen on while this page is open.
+  async function keepAwake() {
+    try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { keepAwake(); refresh(); } });
+  keepAwake();
+
+  refresh();
+  setInterval(refresh, 5 * 60 * 1000);
+</script>
+</body>
+</html>
